@@ -146,6 +146,20 @@ async function handleLoans(
     const body = approveBody.safeParse(raw);
     if (!body.success) return error(400, "Invalid body", body.error.issues);
 
+    // The approval applies to the whole application, so the amount in the body has to
+    // be the amount on file. Whatever stands in front of this API judged the
+    // number in the body; recording it against a larger one would approve
+    // something nobody was asked about.
+    const onFile = getLoan(db, loanId);
+    if (onFile === null) return noSuchLoan(loanId);
+    if (body.data.amount !== onFile.amount) {
+      return error(
+        409,
+        `${loanId} is for ${onFile.amount}, not ${body.data.amount}. An approval must be for the ` +
+          "amount on file. Nothing was recorded.",
+      );
+    }
+
     const loan = recordDecision(db, {
       loan_id: loanId,
       decision: "approved",

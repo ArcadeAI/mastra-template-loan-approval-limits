@@ -111,9 +111,14 @@ class TestDecisions:
         assert first["status"] == "approved"
         assert [d["decided_by"] for d in first["decisions"]] == [DANA]
 
-        second = await approve_loan(as_riley, loan_id="LN-2292", amount=9_000)
-        assert [d["amount"] for d in second["decisions"]] == [15_500, 9_000]
+        second = await approve_loan(as_riley, loan_id="LN-2292", amount=15_500)
+        assert [d["amount"] for d in second["decisions"]] == [15_500, 15_500]
         assert [d["decided_by"] for d in second["decisions"]] == [DANA, RILEY]
+
+    async def test_an_amount_that_is_not_the_one_on_file_is_refused(self, as_dana) -> None:
+        with pytest.raises(ToolExecutionError, match="95000"):
+            await approve_loan(as_dana, loan_id="LN-2291", amount=50_000)
+        assert (await get_loan(as_dana, loan_id="LN-2291"))["status"] == "pending"
 
     async def test_deny_records_the_reason_verbatim(self, as_dana) -> None:
         reason = "Collateral appraisal is more than twelve months old."

@@ -21,7 +21,7 @@ POST /hooks/access   which tools this user may see       → { deny: Toolkits }
 POST /hooks/pre      may this user make this call         → { code: OK | CHECK_FAILED, error_message? }
 POST /hooks/post     what the model may read of the result → { code: OK, override?: { output } }
 GET  /hooks/audit    the audit log, filtered              → { rows, count, total, limit, filters }
-GET  /hooks/events   the live governance stream, plus `event: approval` (#20) → text/event-stream (no auth)
+GET  /hooks/events   the live governance stream, plus `event: approval` (#20) → text/event-stream (signed-in browser)
 GET  /hooks/health   the hook contract's health check: policy revision, row counts, fixture drift;
                      `status` is healthy | degraded | unhealthy, always 200      (no auth)
 POST /hooks/admin/reset  put the policy, or the whole demo, back to the fixture (bearer RESET_TOKEN)
@@ -128,7 +128,7 @@ persona who reads a planted instruction. Both fire on the same `Loan.GetLoan`, r
 cumulative, and the audit row names each by id.
 
 The event carries `redactions[]` — path, `rule_id`, `pattern_id`, kind — and **no payload**.
-See "No bearer on `/events`" below for why `after` is withheld along with `before`.
+See "Who may read `/events`" below for why `after` is withheld along with `before`.
 
 A caller the roster does not know is redacted rather than exempted, and a cold or failed
 cache is `CHECK_FAILED` with the output withheld: at `/post` the fail-closed direction is
@@ -578,13 +578,16 @@ An idle stream is held open with keep-alive comments every 15 s rather than clos
 would send the client into its reconnect loop and replay the story on a timer, which looks
 like the same call being decided over and over.
 
-### No bearer on `/events`, deliberately
+### Who may read `/events`
 
-The panel fetches this endpoint **from the browser** — `ControlPlanePanel` is a client
-component and the URL is on `APP_PUBLIC_HOST` — so any token that could authenticate it would
-have to be shipped to the browser, where it is not a secret. The alternative is a proxy route
-in the app that holds the token server-side. Every field of a `GovernanceEvent` is safe to
-project today: ids, timestamps, persona emails, tool names, decisions, reasons, `rule_id`.
+A signed-in browser. `app/hooks/events/route.ts` answers 401 without a session, and the panel
+says `Signed out` with a link rather than reconnecting for ever. The panel and the chat are on
+the same origin as the stream, so the sealed session cookie arrives with the request and no
+token is shipped to the page. Every signed-in person sees every decision, which is what the
+panel is for; a fork with real users should narrow that to a role.
+
+A `GovernanceEvent` carries ids, timestamps, persona emails, tool names, decisions, reasons
+(which include amounts) and `rule_id`.
 
 **#16 made the choice this section used to flag, and #101 finished it.** A redaction event
 carries `redactions[]` — path, `rule_id`, `pattern_id`, kind — and **no payload at all**:

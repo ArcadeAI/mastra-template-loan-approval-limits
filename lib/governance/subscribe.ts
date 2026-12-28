@@ -39,7 +39,9 @@ export type StreamStatus =
   /** Connected. Events are flowing. */
   | "live"
   /** The stream dropped and a reconnect is pending. Events already shown stay. */
-  | "reconnecting";
+  | "reconnecting"
+  /** The stream answered 401: nobody is signed in on this browser. Still retrying. */
+  | "signed-out";
 
 export interface SubscribeOptions {
   /** Called with every batch of valid events, in the order they arrived. */
@@ -111,8 +113,11 @@ export async function subscribeToGovernanceEvents(
   let backoff = retryMs;
   let everConnected = false;
 
+  let signedOut = false;
+
   while (!signal.aborted) {
-    onStatus(everConnected ? "reconnecting" : "connecting");
+    // Not announced while signed out: the label would flicker on every retry.
+    if (!signedOut) onStatus(everConnected ? "reconnecting" : "connecting");
 
     try {
       const headers: Record<string, string> = {
@@ -128,6 +133,7 @@ export async function subscribeToGovernanceEvents(
       }
 
       const response = await fetchImpl(url, { headers, signal });
+      signedOut = response.status === 401;
       if (!response.ok || response.body === null) {
         throw new Error(`stream responded ${response.status}`);
       }
@@ -180,7 +186,7 @@ export async function subscribeToGovernanceEvents(
     }
 
     if (signal.aborted) break;
-    onStatus("reconnecting");
+    onStatus(signedOut ? "signed-out" : "reconnecting");
     await sleep(backoff, signal);
     backoff = Math.min(backoff * 2, MAX_RETRY_MS);
   }

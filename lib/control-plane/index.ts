@@ -13,7 +13,7 @@
  *     POST /access   which tools this user may see        → { deny }
  *     POST /pre      may this user make this call          → { code, error_message? }
  *     POST /post     what the model may read of the result → { code, override? }
- *     GET  /events   the live governance stream, SSE         (no auth)
+ *     GET  /events   the live governance stream, SSE         (app session)
  *     GET  /health   policy revision, counts, fail-closed  (no auth)
  *
  *     POST /admin/reset  put the policy (or the whole demo) back to the

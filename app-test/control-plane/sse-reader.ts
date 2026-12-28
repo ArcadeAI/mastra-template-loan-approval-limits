@@ -41,10 +41,11 @@ export interface Reader {
 }
 
 /** Opens a stream and drains it in the background. */
-export async function openEventStream(base: string, lastEventId?: string): Promise<Reader> {
+export async function openEventStream(base: string, lastEventId?: string, cookie?: string): Promise<Reader> {
   const controller = new AbortController();
   const headers: Record<string, string> = { accept: "text/event-stream", "cache-control": "no-cache" };
   if (lastEventId !== undefined) headers["last-event-id"] = lastEventId;
+  if (cookie !== undefined) headers["cookie"] = cookie;
 
   const response = await fetch(`${base}/events`, { headers, signal: controller.signal });
   expect(response.status).toBe(200);

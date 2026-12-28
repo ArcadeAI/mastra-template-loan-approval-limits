@@ -185,13 +185,13 @@ describe("an actor named outside the body is ignored, and the token's owner is r
       as("tok-dana", {
         method: "POST",
         headers: { "content-type": "application/json", "x-actor": RILEY },
-        body: JSON.stringify({ amount: 4_200 }),
+        body: JSON.stringify({ amount: 120_000 }),
       }),
     );
 
     expect(response.status).toBe(200);
     const loan = (await response.json()) as LoanRecord;
-    expect(loan.decisions.at(-1)).toMatchObject({ amount: 4_200, decided_by: DANA });
+    expect(loan.decisions.at(-1)).toMatchObject({ amount: 120_000, decided_by: DANA });
     expect(loan.decisions.map((d) => d.decided_by)).not.toContain(RILEY);
   });
 });
@@ -288,16 +288,36 @@ describe("decisions", () => {
     expect(first.decisions[0]).toMatchObject({ amount: 15_500, decided_by: DANA });
 
     const second = (await (
-      await post("tok-riley", "/loans/LN-2292/approve", { amount: 9_000 })
+      await post("tok-riley", "/loans/LN-2292/approve", { amount: 15_500 })
     ).json()) as LoanRecord;
     expect(second.decisions).toHaveLength(2);
-    expect(second.decisions.map((d) => d.amount)).toEqual([15_500, 9_000]);
+    expect(second.decisions.map((d) => d.amount)).toEqual([15_500, 15_500]);
     expect(second.decisions.map((d) => d.decided_by)).toEqual([DANA, RILEY]);
   });
 
+  /**
+   * The control plane judges the amount in the call, and the approval applies to
+   * the whole application, so the two have to agree. The book refuses a
+   * different amount, in either direction, and writes nothing.
+   */
+  test.each([50_000, 94_999.99, 95_001])(
+    "approving the 95,000 loan for %p is a 409, and nothing is recorded",
+    async (amount) => {
+      const response = await post("tok-dana", "/loans/LN-2291/approve", { amount });
+      expect(response.status).toBe(409);
+      expect(((await response.json()) as ErrorBody).error).toContain("95000");
+
+      const loan = (await (
+        await fetch(`${baseUrl}/loans/LN-2291`, as("tok-dana"))
+      ).json()) as LoanRecord;
+      expect(loan.status).toBe("pending");
+      expect(loan.decisions).toHaveLength(0);
+    },
+  );
+
   test("an actor the provider capitalises is recorded in one case, not two (#58)", async () => {
     const loan = (await (
-      await post("tok-morgan", "/loans/LN-2292/approve", { amount: 2_500 })
+      await post("tok-morgan", "/loans/LN-2292/approve", { amount: 15_500 })
     ).json()) as LoanRecord;
 
     const latest = loan.decisions.at(-1)!;
