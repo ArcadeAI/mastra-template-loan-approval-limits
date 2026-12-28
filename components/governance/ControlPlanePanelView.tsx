@@ -48,6 +48,7 @@ const CONNECTION: Readonly<Record<StreamStatus, string>> = {
   connecting: "Connecting",
   live: "Live",
   reconnecting: "Reconnecting",
+  "signed-out": "Signed out",
 };
 
 export interface ControlPlanePanelViewProps {
@@ -101,6 +102,7 @@ export function ControlPlanePanelView({
           <StreamBadge source={source} />
           <span className="cg-dot" aria-hidden="true" />
           <span>{CONNECTION[status]}</span>
+          {status === "signed-out" ? <a href="/api/auth/signin">Sign in to watch</a> : null}
         </div>
       </header>
 

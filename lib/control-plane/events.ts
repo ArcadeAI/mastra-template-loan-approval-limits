@@ -79,20 +79,20 @@
  * are one number for exactly that reason: a backlog large enough to disconnect
  * is small enough to replay in full.
  *
- * ## Unauthenticated, deliberately, and with one thing to watch
+ * ## Who may read it
  *
- * There is no bearer on `/events`. The panel fetches it **from the browser**
- * (`ControlPlanePanel` is a client component and the URL is the hook host, not
- * `apps/web`), so any token that could authenticate it would have to be shipped
- * to the browser, where it is not a secret — the alternative is a proxy route
- * in `apps/web`, which is a change to a client this slice was told not to
- * change. Today every field of a `GovernanceEvent` is safe to project: ids,
- * timestamps, persona emails, tool names, decisions, reasons, `rule_id`.
+ * This module does not check. The app does, in `app/hooks/events/route.ts`: a
+ * browser needs a signed-in session, which works because the panel and the chat
+ * are served from the same origin as the stream (#4), so the sealed cookie
+ * arrives with the request and no token has to be shipped to a page. The stream
+ * names people, amounts and rules, which is not something to serve to anybody
+ * who can reach the host. `scripts/control-plane.ts` serves this module without
+ * that gate and is for the test harnesses, not for a deployment.
  *
  * A `/post` redaction event is safe by construction rather than by the
  * renderer's good manners: it carries `redactions[]` (path, `rule_id`,
  * `pattern_id`, kind) and no payload — no `before`, no `after`, nothing a rule
- * removed. That was #16's choice, made because this endpoint has no bearer and
+ * removed. That was #16's choice, made when this endpoint had no check at all and
  * `audit_log` is durable; see `GovernanceEvent`'s docstring for why `after`
  * was ruled out along with `before`.
  */
@@ -140,8 +140,8 @@ export const KEEP_ALIVE_MS = 15_000;
 const RETRY_MS = 500;
 
 /**
- * Read-only and unauthenticated, so `*` gives away nothing the endpoint does
- * not already. The preflight is not optional: the panel sends `cache-control`
+ * For the standalone runner, whose pages are on another origin; the app's route
+ * strips the `*`. The preflight is not optional: the panel sends `cache-control`
  * on its first connect and `last-event-id` on every resume, neither of which
  * is a CORS-safelisted request header, so the browser asks first. Without this
  * the panel fails to connect in a browser while every server-side test passes,

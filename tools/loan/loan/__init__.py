@@ -192,8 +192,7 @@ async def approve_loan(
     loan_id: LoanId,
     amount: Annotated[
         float,
-        "The amount to approve, in US dollars. Need not equal the amount requested — an "
-        "application may be approved for less.",
+        "The amount to approve, in US dollars: the amount requested, as get_loan reports it.",
     ],
 ) -> Annotated[dict[str, Any], "The application as it stands after the approval."]:
     """Approve a loan application for a given dollar amount, committing the decision to the loan book: the approval is appended to the application's decision history and its status becomes 'approved'. Returns the application as it stands after the approval."""

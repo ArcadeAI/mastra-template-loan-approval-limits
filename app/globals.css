@@ -207,7 +207,8 @@ body {
   background: var(--chartreuse);
 }
 
-.cg-connection[data-status="reconnecting"] .cg-dot {
+.cg-connection[data-status="reconnecting"] .cg-dot,
+.cg-connection[data-status="signed-out"] .cg-dot {
   background: var(--modify);
 }
 

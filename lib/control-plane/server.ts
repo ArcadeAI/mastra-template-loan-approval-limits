@@ -475,7 +475,8 @@ export function createControlPlane(deps: ServerDeps) {
       }
 
       if (pathname === EVENTS_PATH) {
-        // No bearer, by decision — see the header comment in `events.ts`. The
+        // No check here: the app's route (`app/hooks/events/route.ts`) requires
+        // a signed-in browser before it calls this. See `events.ts`. The
         // preflight matters as much as the GET: the panel's browser asks
         // before it sends `last-event-id`.
         if (bus === undefined) return json({ error: "Not found" }, 404);

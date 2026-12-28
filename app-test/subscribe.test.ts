@@ -319,6 +319,30 @@ describe("reconnecting", () => {
     expect(run.events.slice(0, 2).map((event) => event.id)).toEqual(["evt_conn_1", "evt_conn_2"]);
   });
 
+  test("a 401 says signed out, and the stream comes back once the browser is signed in", async () => {
+    let signedIn = false;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () =>
+        signedIn
+          ? new Response(frame(aGovernanceEvent({ id: "evt_signed_in" })), {
+              headers: { "content-type": "text/event-stream" },
+            })
+          : Response.json({ error: "Sign in" }, { status: 401 }),
+    });
+    servers.push(server);
+
+    const run = collect(`http://127.0.0.1:${server.port}`);
+    await until(() => run.statuses.filter((status) => status === "signed-out").length >= 2, "two refusals");
+    expect(new Set(run.statuses)).toEqual(new Set(["connecting", "signed-out"]));
+
+    signedIn = true;
+    await until(() => run.events.length >= 1, "the event after signing in");
+    run.controller.abort();
+    await run.done;
+    expect(run.events[0]?.id).toBe("evt_signed_in");
+  });
+
   test("the resume asks to continue from the last id it saw", async () => {
     let connections = 0;
     const { url, requests } = serve(
