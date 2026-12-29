@@ -498,6 +498,40 @@ export function removePerson(db: Database, email: string): Removal | null {
   })();
 }
 
+/** A client {@link removeUserCreatedClients} deleted. */
+export interface RemovedClient {
+  clientId: string;
+  name: string | null;
+}
+
+/**
+ * Deletes every OAuth client a signed-in user created, with the tokens and
+ * consents issued through it.
+ *
+ * An owner is what tells them apart: this service writes its own clients
+ * unowned (`client.ts`), and Better Auth's create-client endpoint, open to any
+ * signed-in user until `clientPrivileges` closed it (`auth.ts`), always records
+ * one. Closing the endpoint does not stop a client that already exists, so the
+ * boot runs this. A configured key is kept whoever owns it: Arcade holds it.
+ */
+export function removeUserCreatedClients(db: Database, configuredKeys: readonly string[]): RemovedClient[] {
+  return db.transaction(() => {
+    const created = db
+      .query<RemovedClient & { id: string }, []>(
+        'SELECT "id", "clientId", "name" FROM "oauthClient" WHERE "userId" IS NOT NULL',
+      )
+      .all()
+      .filter((client) => !configuredKeys.includes(client.id));
+    for (const { clientId } of created) {
+      // By name, as in `removePerson`: not left to `on delete cascade`.
+      for (const table of ["oauthAccessToken", "oauthRefreshToken", "oauthConsent", "oauthClient"]) {
+        db.query(`DELETE FROM "${table}" WHERE "clientId" = ?`).run(clientId);
+      }
+    }
+    return created.map(({ clientId, name }) => ({ clientId, name }));
+  })();
+}
+
 export function listPeople(db: Database): Person[] {
   return db
     .query<Person, []>('SELECT "id", "name", "email" FROM "user" ORDER BY "email" ASC')
