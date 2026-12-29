@@ -98,6 +98,20 @@ class TestIdentity:
         with pytest.raises(ToolExecutionError, match="rejected"):
             await search_loans(as_nobody)
 
+    async def test_a_token_that_is_somebody_elses_is_refused(self, as_dana) -> None:
+        # A grant linked to the wrong person: Arcade says Charlie, the token says Alice.
+        crossed = as_dana.model_copy(update={"user_id": RILEY})
+        before = await get_loan(as_dana, loan_id="LN-2293")
+        with pytest.raises(ToolExecutionError, match="someone else"):
+            await get_loan(crossed, loan_id="LN-2293")
+        with pytest.raises(ToolExecutionError, match="someone else"):
+            await approve_loan(crossed, loan_id="LN-2293", amount=1)
+        assert await get_loan(as_dana, loan_id="LN-2293") == before
+
+    async def test_the_user_is_compared_without_regard_to_case(self, as_dana) -> None:
+        shouted = as_dana.model_copy(update={"user_id": DANA.upper()})
+        assert (await search_loans(shouted))["count"] > 0
+
     async def test_the_tool_has_no_way_to_say_who_is_acting(self) -> None:
         # The actor is whoever holds the token. No tool takes one as an argument.
         for tool in app._catalog:

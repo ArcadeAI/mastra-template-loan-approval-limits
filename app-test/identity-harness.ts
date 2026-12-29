@@ -37,6 +37,7 @@ import { dirname, join } from "node:path";
 
 import { readWebConfig, type WebConfig } from "../lib/config.ts";
 import {
+  confirmVerification,
   gatewayCallback,
   gatewayStart,
   signin,
@@ -150,7 +151,12 @@ export class Browser {
       const action = new URL(form.action || url, url).toString();
       const post = await this.fetch(action, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded", accept: "text/html" },
+        // `Origin` as a browser puts it on every form POST.
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "text/html",
+          origin: new URL(url).origin,
+        },
         body: new URLSearchParams(fill(form.fields, html)).toString(),
       });
       const location = post.headers.get("location");
@@ -214,6 +220,10 @@ export interface ArcadeStandIn {
   consents: string[];
   /** Every `confirm_user` call, as Arcade received it. The identity assertion under test. */
   confirmations: Array<{ flow_id: string; user_id: string; authorized: boolean }>;
+  /** Every `confirm_user` body, refused ones included, exactly as it was sent. */
+  confirmBodies: Array<Record<string, unknown>>;
+  /** Mint the `flow_nonce` Arcade puts on the verifier URL for a flow. */
+  issueNonce(flowId: string): string;
   /** `next_uri`s that were actually fetched. Measured on #75: the grant needs this. */
   nextUriFetches: string[];
   /**
@@ -406,11 +416,18 @@ export function startArcadeStandIn(): ArcadeStandIn {
   /** Access tokens the gateway still accepts. Expiry is removal from this set. */
   const liveAccess = new Set<string>();
 
+  const flowNonces = new Map<string, string>();
   const state: ArcadeStandIn = {
     url: "",
     registrations: [],
     consents: [],
     confirmations: [],
+    confirmBodies: [],
+    issueNonce(flowId) {
+      const flowNonce = `nonce-${crypto.randomUUID()}`;
+      flowNonces.set(flowId, flowNonce);
+      return flowNonce;
+    },
     nextUriFetches: [],
     nextUriAnswer: "continuation",
     nextUriHits: [],
@@ -766,12 +783,18 @@ export function startArcadeStandIn(): ArcadeStandIn {
         if (request.headers.get("authorization") !== `Bearer ${ARCADE_API_KEY}`) {
           return new Response(JSON.stringify({ code: 401, msg: "Unauthorized" }), { status: 401 });
         }
+        const body = (await request.json()) as { flow_id?: string; flow_nonce?: string; user_id?: string };
+        state.confirmBodies.push(body);
         if (state.failConfirm) {
-          const { status, body } = state.failConfirm;
-          return new Response(body, { status });
+          const { status, body: refusal } = state.failConfirm;
+          return new Response(refusal, { status });
         }
-        const body = (await request.json()) as { flow_id?: string; user_id?: string };
         if (!body.flow_id || !body.user_id) {
+          return new Response(JSON.stringify({ code: 400, msg: "Bad request" }), { status: 400 });
+        }
+        // Arcade skips this check when the field is absent, and so does this:
+        // a verifier that stops sending it has to fail a test, not be saved here.
+        if (body.flow_nonce !== undefined && body.flow_nonce !== flowNonces.get(body.flow_id)) {
           return new Response(JSON.stringify({ code: 400, msg: "Bad request" }), { status: 400 });
         }
         const nextUri = `${state.url}/api/v1/oauth/callback_success?flow_id=${encodeURIComponent(body.flow_id)}`;
@@ -1096,7 +1119,9 @@ export async function startIdentityHarness(
       if (pathname === "/api/auth/signout" && request.method === "POST") return signout(request, config);
       if (pathname === "/api/arcade/start") return gatewayStart(request, config);
       if (pathname === "/api/arcade/callback") return gatewayCallback(request, config);
-      if (pathname === "/api/arcade/verify") return verify(request, config);
+      if (pathname === "/api/arcade/verify") {
+        return request.method === "POST" ? confirmVerification(request, config) : verify(request, config);
+      }
       // Stands in for the app shell: the landing page a completed sign-in
       // reaches. It renders no form, so the browser stops here.
       if (pathname === "/") return new Response("<!doctype html><p>home", { headers: { "content-type": "text/html" } });
@@ -1154,6 +1179,24 @@ export async function prepareProviderCode(
     }),
   );
   return { authorizationState, codeVerifier: verifier };
+}
+
+/** Where Arcade sends the browser that approved access: the flow, and a nonce only it receives. */
+export function verifyUrl(harness: IdentityHarness, flowId: string): string {
+  const query = new URLSearchParams({ flow_id: flowId, flow_nonce: harness.arcade.issueNonce(flowId) });
+  return `${harness.webUrl}/api/arcade/verify?${query}`;
+}
+
+/** A signed-in person's half of hop 2: open the page Arcade sent them to, and press Connect. */
+export async function confirmFlow(browser: Browser, harness: IdentityHarness, flowId: string): Promise<Response> {
+  const asked = await browser.fetch(verifyUrl(harness, flowId));
+  const form = parseForm(await asked.text());
+  if (!form) throw new Error(`the verifier answered ${asked.status} with no confirmation form`);
+  return browser.fetch(new URL(form.action, harness.webUrl).toString(), {
+    method: "POST",
+    headers: { origin: new URL(harness.webUrl).origin },
+    body: new URLSearchParams(form.fields),
+  });
 }
 
 /**

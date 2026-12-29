@@ -24,9 +24,18 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-/** One page, styled to match the app's own type without importing its CSS. */
+/**
+ * One page, styled to match the app's own type without importing its CSS.
+ *
+ * Never framed: the verifier's confirmation page is one of these, and a site
+ * that could frame it could trick somebody into pressing its button. Never
+ * stored either: that page carries the flow's nonce.
+ */
 export function page(title: string, body: string, status = 200, headers = new Headers()): Response {
   headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("content-security-policy", "frame-ancestors 'none'");
+  headers.set("x-frame-options", "DENY");
+  headers.set("cache-control", "no-store");
   return new Response(
     `<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title>` +
       `<body style="font:16px/1.6 system-ui,sans-serif;margin:4rem auto;max-width:36rem;padding:0 1.5rem">` +

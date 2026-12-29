@@ -175,17 +175,26 @@ cost a day on #75.
         → /access   hooks see user_id = alice@…            ← layer 1
         → auth requirement: does Alice hold the provider's token? ← layer 2 (no hook fires)
           first time: Arcade 303s the browser to the custom verifier
-            GET /api/arcade/verify?flow_id=…   (the app)
-              · session present → POST cloud.arcade.dev/api/v1/oauth/confirm_user
-                {flow_id, user_id: <session email>} server-side, then fetch next_uri
+            GET /api/arcade/verify?flow_id=…&flow_nonce=…   (the app)
+              · session present → a page that names the user and asks; it confirms
+                nothing, and no other site can frame it
+              · Connect → same-origin POST /api/arcade/verify → POST
+                cloud.arcade.dev/api/v1/oauth/confirm_user
+                {flow_id, flow_nonce, user_id: <session email>} server-side (flow_nonce
+                always, empty if missing: Arcade refuses an empty one but skips the
+                check when the field is absent), then fetch next_uri
                 server-side exactly once, then send the browser to the app's own
                 Authorized page, which links to / (never to Arcade's continuation;
                 human decision at the #100 gate, landed #118 e23bf57). The grant does
                 not store unless next_uri is fetched (measured, #75). Arcade's Location
                 from that fetch is logged and otherwise ignored.
-              · no session → park flow_id in a short-lived signed cookie, send the
-                browser to sign-in, and complete the same two calls from the sign-in
-                callback. The verifier never reads the persona from the query string.
+              · Connect again (a double click, or Back) → the first answer, with no
+                second confirm_user or next_uri fetch
+              · Connect, but the session is no longer the user the page named →
+                confirms nothing and asks again, naming the current user
+              · no session → park flow_id and flow_nonce in a short-lived sealed cookie,
+                send the browser to sign-in, and return to the same page from the
+                callback of that sign-in, within ten minutes. The verifier never reads the persona from the query string.
           then Arcade exchanges the code at the app's Better Auth (hop 2)
         → /pre      hooks see user_id = alice@…            ← layer 3
           → tools/loan (arcade deploy) receives Alice's OAuth token
@@ -341,6 +350,8 @@ What each layer answers, as measured:
    same email. The User Source binds it on hop 1 and the custom verifier on hop 2. With the
    verifier disabled, a browser signed into account.arcade.dev as someone else binds the
    grant to that someone. Check the verifier through the admin API, not the dashboard label.
+   As a second line, `tools/loan` sends Arcade's `user_id` and the loan module refuses a
+   token that belongs to anybody else.
 3. **Arcade replays the authorization code once per flow.** Better Auth answers the replay
    `invalid_grant` but does not revoke the first exchange's tokens (the demo's #100 and
    #127). The identity fold must carry that guard over, with its test.

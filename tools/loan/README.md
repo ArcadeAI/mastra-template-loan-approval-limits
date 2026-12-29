@@ -18,7 +18,9 @@ the provider id `app-identity` (`IDP_PROVIDER_ID`; `cg-idp` until #6). The id is
 fixed: `OAuth2(id=...)` is read at import, so register the provider under
 exactly this string. The tool forwards the
 user's token to the API as a bearer token and the API derives the actor from it.
-No tool takes an actor as an argument — the test suite asserts that.
+No tool takes an actor as an argument — the test suite asserts that. The tool also
+sends Arcade's `user_id` in `X-Arcade-User-Id`, and the API refuses the call when
+that is not the token's owner, so a grant linked to the wrong person is unusable.
 
 The auth requirement is a credential check, not the governance gate. Arcade
 evaluates it *before* the `/pre` hook, so a refusal there fires no hook, writes

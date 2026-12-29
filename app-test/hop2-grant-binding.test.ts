@@ -22,6 +22,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { flowReference, identityReference } from "../lib/identity/verifier.ts";
 import {
   Browser,
+  confirmFlow,
   PEOPLE,
   prepareProviderCode,
   signInAs,
@@ -81,7 +82,7 @@ async function setupFlow(
   // it before verify mirrors Arcade already holding the provider authorization
   // leg when it redirects to the custom verifier.
   harness.arcade.bindProviderCode(flowId, provider.authorizationState, provider.codeVerifier);
-  const verified = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+  const verified = await confirmFlow(browser, harness, flowId);
   expect(verified.status).toBe(200);
   return { flowId, token: harness.arcade.issueToolToken(PEOPLE[confirmedAs].email) };
 }
