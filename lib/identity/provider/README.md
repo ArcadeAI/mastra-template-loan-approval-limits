@@ -480,6 +480,8 @@ bun run identity:reset
 It prints the client id before and after and exits non-zero if they differ. The client
 row is written unowned (no `userId`), so deleting every user cannot cascade into it either;
 Better Auth's own create-client endpoints would have made a signed-in user the owner.
+Those endpoints refuse everybody (`clientPrivileges` in `auth.ts`), and a client some user
+did create on an earlier build is deleted at boot with its tokens, which the boot log names.
 `app-test/identity/flow.test.ts` runs the reset against the live service and completes a full flow
 afterwards with the pre-reset credentials; `app-test/identity/db.test.ts` holds the cascade line.
 

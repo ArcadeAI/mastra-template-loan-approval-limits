@@ -428,6 +428,11 @@ export function authOptions({ db, baseURL, secret }: AuthConfig) {
         // Exactly one client, created by `ensureOAuthClient` at bootstrap.
         // Arcade is registered by hand, so nothing needs `/oauth2/register`.
         allowDynamicClientRegistration: false,
+        // That switch covers `/oauth2/register` alone. Unset, this one lets any
+        // signed-in user create and manage clients at `/oauth2/create-client`
+        // and its siblings, and the token of a client Arcade does not hold
+        // reaches the API with no hook in front of it.
+        clientPrivileges: () => false,
         // JWT plugin on (the default): ID tokens are signed with the RS256 key
         // above and `/.well-known/openid-configuration` carries a `jwks_uri`.
         // Access tokens stay opaque — they become JWTs only for a registered

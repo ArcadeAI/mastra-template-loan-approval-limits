@@ -34,7 +34,7 @@ import {
   type OAuthClientCredentials,
 } from "./client.ts";
 import { readConfig, resetEnabled, usingDevSecret, type IdpConfig } from "./config.ts";
-import { countPeople, listPeople, openPeople } from "./db.ts";
+import { countPeople, listPeople, openPeople, removeUserCreatedClients } from "./db.ts";
 import { renderConsentPage, renderErrorPage, renderLoginPage, renderMessagePage } from "./pages.ts";
 import { tolerateAuthorizationCodeReplay } from "./replay-tolerance.ts";
 import { OAuthClientRotatedError, RESET_PATH, resetSummary, runIdpReset } from "./reset.ts";
@@ -502,6 +502,15 @@ export async function openIdentityProvider(config: IdpConfig = readConfig()): Pr
           `(RFC 6749 §4.1.2 deviation, #100).`,
       );
     });
+
+    // Before the configured clients are looked up, so that a client somebody
+    // named "Arcade" is never adopted as the one Arcade holds.
+    for (const removed of removeUserCreatedClients(db, config.clients.map((spec) => spec.key))) {
+      console.log(
+        `[${SERVICE}] removed OAuth client ${removed.clientId} (${JSON.stringify(removed.name)}) and its tokens: ` +
+          `a user created it, and only the configured clients may hold tokens here`,
+      );
+    }
 
     // Create-if-absent, one per configured key. Credentials are deliberately not
     // logged: read them with `bun run oauth-client`. Only the fact and the id,
