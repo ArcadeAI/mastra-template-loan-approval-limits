@@ -188,7 +188,9 @@ export interface GatewayLeg {
 
 export interface PendingFlow {
   flow_id: string;
-  /** Epoch ms. The cookie expires on its own; this is what the "expired" page reports. */
+  /** Empty when Arcade's request carried none, which `confirm_user` then refuses. */
+  flow_nonce: string;
+  /** Epoch ms. The sign-in callback refuses a flow older than `LEG_MAX_AGE`. */
   parked_at: number;
 }
 

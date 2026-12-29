@@ -123,6 +123,10 @@ async def _call(
     """One request to the API, on behalf of whoever holds the token."""
     url = _base_url(context.get_secret(APP_HOST_SECRET)) + API_BASE_PATH + path
     headers = {"Authorization": f"Bearer {context.get_auth_token_or_empty()}"}
+    # Arcade's word for whose call this is, which the model cannot write. The API
+    # refuses when the token is somebody else's; it never takes the actor from it.
+    if context.user_id:
+        headers["X-Arcade-User-Id"] = context.user_id
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:

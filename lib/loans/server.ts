@@ -36,7 +36,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 
-import { ActorError, actorFromRequest } from "./actor.ts";
+import { ActorError, actorFromRequest, refuseCrossedGrant } from "./actor.ts";
 import { countLoans, getLoan, recordDecision, searchLoans } from "./db.ts";
 import { bearerIs, handleReset, RESET_PATH } from "./reset.ts";
 
@@ -120,6 +120,7 @@ async function handleLoans(
   if (request.method !== expected) return error(405, "Method not allowed");
 
   const actor = await actorFromRequest(request, idpHost);
+  refuseCrossedGrant(request, actor);
 
   if (match === null) {
     const query = searchQuery.safeParse(Object.fromEntries(url.searchParams));

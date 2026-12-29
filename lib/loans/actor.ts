@@ -43,9 +43,26 @@ function tokenRefused(status: number): boolean {
 export class ActorError extends Error {
   constructor(
     message: string,
-    readonly status: 401 | 503 = 401,
+    readonly status: 401 | 403 | 503 = 401,
   ) {
     super(message);
+  }
+}
+
+/** Who Arcade says a tool call is for. Sent by `tools/loan`, absent from the bank's own screens. */
+export const ARCADE_USER_HEADER = "x-arcade-user-id";
+
+/**
+ * Refuse a tool call whose token belongs to somebody other than its Arcade user.
+ *
+ * They are the same person unless a grant was linked to the wrong one. This is
+ * only ever a reason to refuse: the actor is still the token's owner, so a
+ * caller who sends a false header, or none, gains nothing by it.
+ */
+export function refuseCrossedGrant(request: Request, actor: string): void {
+  const arcadeUser = request.headers.get(ARCADE_USER_HEADER)?.trim().toLowerCase();
+  if (arcadeUser && arcadeUser !== actor) {
+    throw new ActorError("The loan account connected to this Arcade user belongs to someone else.", 403);
   }
 }
 

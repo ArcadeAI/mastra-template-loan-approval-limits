@@ -23,16 +23,19 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { deploymentReadiness, readIdentitySurface, readWebConfig } from "../lib/config.ts";
-import { readSession } from "../lib/identity/session.ts";
-import { SIGNIN_PATH } from "../lib/identity/handlers.ts";
-import { SESSION_SECRET_MIN_LENGTH, sessionSecretProblem } from "../lib/identity/seal.ts";
+import { LEG_MAX_AGE, type PendingFlow, readSession } from "../lib/identity/session.ts";
+import { confirmVerification, safeNext, SIGNIN_PATH } from "../lib/identity/handlers.ts";
+import { openSealed, seal, SESSION_SECRET_MIN_LENGTH, sessionSecretProblem } from "../lib/identity/seal.ts";
 import {
   Browser,
+  confirmFlow,
+  parseForm,
   PEOPLE,
   SESSION_SECRET,
   signInAs,
   startIdentityHarness,
   type IdentityHarness,
+  verifyUrl,
 } from "./identity-harness.ts";
 import { bootTestControlPlane } from "./control-plane-instance.ts";
 import { openTestIdentity } from "./identity-instance.ts";
@@ -73,6 +76,7 @@ beforeEach(() => {
   harness.arcade.failConfirm = null;
   harness.arcade.omitNextUri = false;
   harness.arcade.confirmations.length = 0;
+  harness.arcade.confirmBodies.length = 0;
   harness.arcade.nextUriFetches.length = 0;
   harness.arcade.nextUriHits.length = 0;
   harness.arcade.nextUriAnswer = "continuation";
@@ -409,7 +413,7 @@ describe("hop 2 — the custom verifier", () => {
     await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
 
     const flowId = `flow-${crypto.randomUUID()}`;
-    const verified = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const verified = await confirmFlow(browser, harness, flowId);
 
     expect(verified.status).toBe(200);
     expect(harness.arcade.confirmations).toEqual([
@@ -432,7 +436,7 @@ describe("hop 2 — the custom verifier", () => {
     const flowId = `flow-${crypto.randomUUID()}`;
     // A parameter Arcade does not send and this route does not read. Bob's
     // session is what decides, not the query string.
-    await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}&persona=dana`);
+    await browser.follow(`${verifyUrl(harness, flowId)}&persona=dana`, (fields) => ({ ...fields, persona: "dana" }));
     expect(harness.arcade.confirmations.at(-1)?.user_id).toBe(PEOPLE.sam.email);
   });
 
@@ -469,7 +473,7 @@ describe("hop 2 — the custom verifier", () => {
     await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
     harness.arcade.failConfirm = { status: 400, body: '{"code":400,"msg":"Bad request"}' };
 
-    const failed = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=doomed`);
+    const failed = await confirmFlow(browser, harness, "doomed");
     expect(failed.status).toBe(502);
     const html = await failed.text();
     expect(html).toContain("Bad request");
@@ -482,19 +486,236 @@ describe("hop 2 — the custom verifier", () => {
     await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
     harness.arcade.omitNextUri = true;
 
-    const answered = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=no-next`);
+    const answered = await confirmFlow(browser, harness, "no-next");
     expect(answered.status).toBe(200);
     expect(await answered.text()).toContain("no <code>next_uri</code>");
     expect(harness.arcade.nextUriFetches).toEqual([]);
   });
 });
 
+describe("hop 2 — only the person who approved access links the account", () => {
+  const post = (browser: Browser, fields: Record<string, string>, headers: Record<string, string>) =>
+    browser.fetch(`${harness.webUrl}/api/arcade/verify`, { method: "POST", headers, body: new URLSearchParams(fields) });
+  const sameOrigin = () => ({ origin: new URL(harness.webUrl).origin });
+
+  test("opening the page asks, names the persona, cannot be framed, and confirms nothing", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+
+    const asked = await browser.fetch(verifyUrl(harness, "just-opened"));
+    expect(asked.status).toBe(200);
+    expect(asked.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(asked.headers.get("x-frame-options")).toBe("DENY");
+    expect(asked.headers.get("cache-control")).toBe("no-store");
+    expect(await asked.text()).toContain(PEOPLE.dana.email);
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+
+  test("the nonce Arcade put on the URL is the one confirm_user receives", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+
+    const url = verifyUrl(harness, "with-nonce");
+    const ended = await browser.follow(url, (fields) => fields);
+    expect(ended.html).toContain("Authorized");
+    expect(harness.arcade.confirmBodies).toEqual([
+      {
+        flow_id: "with-nonce",
+        flow_nonce: new URL(url).searchParams.get("flow_nonce"),
+        user_id: PEOPLE.dana.email,
+      },
+    ]);
+  });
+
+  test("a missing flow_nonce is sent as an empty string, so Arcade refuses instead of skipping the check", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    harness.arcade.issueNonce("no-nonce");
+
+    const ended = await browser.follow(`${harness.webUrl}/api/arcade/verify?flow_id=no-nonce`, (fields) => fields);
+    expect(ended.response.status).toBe(502);
+    expect(ended.html).toContain("Nothing was authorized");
+    expect(harness.arcade.confirmBodies).toEqual([
+      { flow_id: "no-nonce", flow_nonce: "", user_id: PEOPLE.dana.email },
+    ]);
+    expect(harness.arcade.confirmations).toEqual([]);
+  });
+
+  test("a POST from another origin, or from none, is refused", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const fields = {
+      flow_id: "forged",
+      flow_nonce: harness.arcade.issueNonce("forged"),
+      asked_as: PEOPLE.dana.email,
+    };
+
+    const own = new URL(harness.webUrl);
+    const forged: Array<Record<string, string>> = [
+      { origin: "https://evil.com" },
+      { origin: `${own.origin}.evil.com` },
+      { origin: `https://${own.host}` },
+      { origin: "null" },
+      {},
+    ];
+    for (const headers of forged) {
+      expect((await post(browser, fields, headers)).status).toBe(403);
+    }
+    expect(harness.arcade.confirmBodies).toEqual([]);
+
+    // The premise: the same fields from this origin do go through.
+    expect((await post(browser, fields, sameOrigin())).status).toBe(200);
+  });
+
+  test("a POST carrying an identity is refused", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const refused = await post(browser, { flow_id: "f", flow_nonce: "n", user_id: PEOPLE.sam.email }, sameOrigin());
+    expect(refused.status).toBe(400);
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+
+  test("signing in for a parked flow comes back to the question with its nonce, and confirms nothing", async () => {
+    const fresh = new Browser();
+    const url = verifyUrl(harness, "parked");
+    const parked = await fresh.fetch(url);
+    const back = await signInAs(fresh, harness, "riley", {
+      from: new URL(parked.headers.get("location")!, harness.webUrl).toString(),
+      stopAt: "/api/arcade/verify",
+    });
+    expect(back.url).toBe(url);
+    expect(fresh.cookies.has("cg_arcade_flow")).toBe(false);
+
+    const asked = await fresh.fetch(back.url);
+    expect(parseForm(await asked.text())?.fields).toEqual({
+      flow_id: "parked",
+      flow_nonce: new URL(url).searchParams.get("flow_nonce")!,
+      asked_as: PEOPLE.riley.email,
+    });
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+
+  test("a page that named Alice does not link Bob when another tab switched persona", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const asked = await browser.fetch(verifyUrl(harness, "switched"));
+    const forAlice = parseForm(await asked.text())!.fields;
+
+    await signInAs(browser, harness, "sam", { stopAt: "/api/arcade/start" });
+    const again = await post(browser, forAlice, sameOrigin());
+    const html = await again.text();
+    expect(harness.arcade.confirmBodies).toEqual([]);
+    expect(again.status).toBe(409);
+    expect(html).toContain(PEOPLE.sam.email);
+
+    // The page now names Bob, so pressing Connect on it is Bob's answer.
+    expect((await post(browser, parseForm(html)!.fields, sameOrigin())).status).toBe(200);
+    expect(harness.arcade.confirmBodies.map((body) => body.user_id)).toEqual([PEOPLE.sam.email]);
+  });
+
+  test("a POST that does not say who was asked is asked again", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const fields = { flow_id: "unnamed", flow_nonce: harness.arcade.issueNonce("unnamed") };
+    expect((await post(browser, fields, sameOrigin())).status).toBe(409);
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+
+  test("the origin compared is the public one, not the host the app is reached on behind a tunnel", async () => {
+    const config = {
+      ...harness.config,
+      identity: { ...harness.config.identity, publicUrl: "https://loans.example.test" },
+    };
+    const from = (origin: string) =>
+      confirmVerification(
+        new Request(`${harness.webUrl}/api/arcade/verify`, { method: "POST", headers: { origin }, body: "flow_id=t" }),
+        config,
+      );
+    expect((await from(new URL(harness.webUrl).origin)).status).toBe(403);
+    // Past the origin check: no session, so off to sign in.
+    expect((await from("https://loans.example.test")).status).toBe(303);
+    // Browsers send the host in lower case, however APP_PUBLIC_HOST spells it.
+    config.identity.publicUrl = "https://Loans.Example.test";
+    expect((await from("https://loans.example.test")).status).toBe(303);
+  });
+
+  test("values from the URL cannot add markup to the page", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const hostile = `"><i id="injected">&'`;
+    const query = new URLSearchParams({ flow_id: hostile, flow_nonce: hostile });
+    const html = await (await browser.fetch(`${harness.webUrl}/api/arcade/verify?${query}`)).text();
+    expect(html).not.toContain("<i id=");
+    expect(parseForm(html)?.fields).toMatchObject({ flow_id: hostile, flow_nonce: hostile });
+  });
+
+  test("the app serves the form's method, not only this suite's server", async () => {
+    const route = await import("../app/api/arcade/verify/route.ts");
+    expect(typeof route.GET).toBe("function");
+    expect(typeof route.POST).toBe("function");
+
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const html = await (await browser.fetch(verifyUrl(harness, "form"))).text();
+    expect(html).toContain('<form method="post" action="/api/arcade/verify">');
+    expect(html).toContain('<button type="submit"');
+  });
+
+  test("a session that ended before Connect was pressed signs in and is asked again", async () => {
+    const browser = new Browser();
+    const parked = await post(browser, { flow_id: "late", flow_nonce: "n" }, sameOrigin());
+    expect(parked.status).toBe(303);
+    expect(parked.headers.get("location")).toContain(SIGNIN_PATH);
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+});
+
+describe("safeNext", () => {
+  test("keeps a path on this site, query and fragment included", () => {
+    for (const path of ["/", "/loans", "/approvals/apr_1?from=dm#decide", "/api/arcade/start?next=%2Floans"]) {
+      expect(safeNext(path, "/fallback")).toBe(path);
+    }
+  });
+
+  test("refuses everything a browser would read as another site", () => {
+    for (const target of [
+      null, "", "loans", "https://evil.com", "javascript:alert(1)",
+      "//evil.com", "/\\evil.com", "/\\/evil.com", "/\t/evil.com", "/\n\\evil.com",
+      "/.//evil.com", "/x/..//evil.com",
+    ]) {
+      expect(safeNext(target, "/fallback")).toBe("/fallback");
+    }
+  });
+});
+
+describe("where sign-in and the gateway hop send the browser", () => {
+  const offSite = encodeURIComponent("/\\evil.com");
+
+  test("a sign-in asked to end on another site ends on the default instead", async () => {
+    const browser = new Browser();
+    const landed = await signInAs(browser, harness, "dana", {
+      from: `${harness.webUrl}/api/auth/signin?persona=dana&next=${offSite}`,
+      stopAt: "/api/arcade/start",
+    });
+    expect(new URL(landed.url).origin).toBe(new URL(harness.webUrl).origin);
+    expect(new URL(landed.url).pathname).toBe("/api/arcade/start");
+  });
+
+  test("a gateway hop asked to end on another site ends on this one", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const ended = await browser.follow(`${harness.webUrl}/api/arcade/start?next=${offSite}`, (fields) => fields);
+    expect(new URL(ended.url).origin).toBe(new URL(harness.webUrl).origin);
+    expect(new URL(ended.url).pathname).toBe("/");
+  });
+});
+
 describe("hop 2 — the no-session path, which is the human's case", () => {
-  test("a fresh browser parks the flow, signs in, and completes the same two calls", async () => {
+  test("a fresh browser parks the flow, signs in, and completes the same two calls once confirmed", async () => {
     const fresh = new Browser();
     const flowId = `flow-${crypto.randomUUID()}`;
 
-    const parked = await fresh.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const parked = await fresh.fetch(verifyUrl(harness, flowId));
     expect(parked.status).toBe(303);
     expect(parked.headers.get("location")).toContain("/api/auth/signin");
     // The flow id is parked sealed, so it is neither readable nor forgeable in
@@ -540,6 +761,31 @@ describe("hop 2 — the no-session path, which is the human's case", () => {
     // Signed in, but nothing pretended to be authorized.
     expect((await sessionOf(fresh))?.email).toBe(PEOPLE.dana.email);
     expect(harness.arcade.confirmations).toEqual([]);
+  });
+
+  test("a flow parked too long ago is refused even if the browser kept the cookie", async () => {
+    const fresh = new Browser();
+    const parked = await fresh.fetch(verifyUrl(harness, "kept-too-long"));
+    const flow = (await openSealed<PendingFlow>(fresh.cookies.get("cg_arcade_flow")!, SESSION_SECRET))!;
+    flow.parked_at -= (LEG_MAX_AGE + 1) * 1000;
+    fresh.cookies.set("cg_arcade_flow", await seal(flow, SESSION_SECRET));
+
+    const ended = await signInAs(fresh, harness, "dana", {
+      from: new URL(parked.headers.get("location")!, harness.webUrl).toString(),
+    });
+    expect(ended.response.status).toBe(410);
+    expect(fresh.cookies.has("cg_arcade_flow")).toBe(false);
+    expect(harness.arcade.confirmBodies).toEqual([]);
+  });
+
+  test("an ordinary sign-in does not pick up a flow parked earlier, and forgets it", async () => {
+    const browser = new Browser();
+    await browser.fetch(verifyUrl(harness, "left-behind"));
+    expect(browser.cookies.has("cg_arcade_flow")).toBe(true);
+
+    const landed = await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/" });
+    expect(new URL(landed.url).pathname).toBe("/api/arcade/start");
+    expect(browser.cookies.has("cg_arcade_flow")).toBe(false);
   });
 
   test("a parked flow belongs to the browser that parked it", async () => {

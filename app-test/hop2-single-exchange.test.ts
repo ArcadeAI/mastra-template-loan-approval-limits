@@ -39,10 +39,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { flowReference, followNextUri, identityReference, loggable } from "../lib/identity/verifier.ts";
 import {
   Browser,
+  confirmFlow,
+  parseForm,
   PEOPLE,
   signInAs,
   startIdentityHarness,
   type IdentityHarness,
+  verifyUrl,
 } from "./identity-harness.ts";
 
 let harness: IdentityHarness;
@@ -100,7 +103,7 @@ describe("the browser ends on this app's Authorized page", () => {
     await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
 
     const flowId = `flow-${crypto.randomUUID()}`;
-    const verified = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const verified = await confirmFlow(browser, harness, flowId);
 
     expect(verified.status).toBe(200);
     expect(verified.headers.get("location")).toBeNull();
@@ -124,7 +127,7 @@ describe("the browser ends on this app's Authorized page", () => {
     await signInAs(browser, harness, "sam", { stopAt: "/api/arcade/start" });
 
     const flowId = `flow-${crypto.randomUUID()}`;
-    const verified = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const verified = await confirmFlow(browser, harness, flowId);
 
     // The premise: this is not a test that passes because there was nothing to
     // forward. The stand-in answered the server's fetch with a `Location`, the
@@ -147,7 +150,7 @@ describe("the browser ends on this app's Authorized page", () => {
     // The browser does what a browser does: follows every redirect until a page
     // renders. The old code put `next_uri` in that chain, which is the bug.
     const ended = await browser.follow(
-      `${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`,
+      verifyUrl(harness, flowId),
       (fields) => fields,
     );
 
@@ -171,10 +174,10 @@ describe("the browser ends on this app's Authorized page", () => {
     const fresh = new Browser();
     const flowId = `flow-${crypto.randomUUID()}`;
 
-    const parked = await fresh.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const parked = await fresh.fetch(verifyUrl(harness, flowId));
     expect(parked.headers.get("location")).toContain("/api/auth/signin");
 
-    // Sign in, which completes the parked flow from the sign-in callback, and
+    // Sign in, which comes back to the confirmation page; press Connect, and
     // keep following until a page renders — the same as above.
     const ended = await signInAs(fresh, harness, "morgan", {
       from: new URL(parked.headers.get("location")!, harness.webUrl).toString(),
@@ -201,7 +204,7 @@ describe("the browser ends on this app's Authorized page", () => {
     await signInAs(browser, harness, "sam", { stopAt: "/api/arcade/start" });
 
     const flowId = `flow-${crypto.randomUUID()}`;
-    await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    await confirmFlow(browser, harness, flowId);
     expect(harness.arcade.confirmations.at(-1)?.authorized).toBe(true);
 
     // What the pre-#100 verifier made the browser do. Better Auth answers
@@ -215,13 +218,57 @@ describe("the browser ends on this app's Authorized page", () => {
     expect(harness.arcade.confirmations.at(-1)?.authorized).toBe(false);
   });
 
+  test("pressing Connect twice, at once or later, confirms and fetches next_uri once", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const flowId = `flow-${crypto.randomUUID()}`;
+    const form = parseForm(await (await browser.fetch(verifyUrl(harness, flowId))).text())!;
+    const connect = () =>
+      browser.fetch(new URL(form.action, harness.webUrl).toString(), {
+        method: "POST",
+        headers: { origin: new URL(harness.webUrl).origin },
+        body: new URLSearchParams(form.fields),
+      });
+
+    const answers = [...(await Promise.all([connect(), connect()])), await connect()];
+    for (const answer of answers) {
+      expect(answer.status).toBe(200);
+      expect(await answer.text()).toContain("Authorized");
+    }
+    expect(harness.arcade.nextUriHits).toEqual([flowId]);
+    expect(harness.arcade.confirmations).toEqual([
+      { flow_id: flowId, user_id: PEOPLE.dana.email, authorized: true },
+    ]);
+  });
+
+  test("a refusal is not remembered: Connect can be pressed again", async () => {
+    const browser = new Browser();
+    await signInAs(browser, harness, "dana", { stopAt: "/api/arcade/start" });
+    const flowId = `flow-${crypto.randomUUID()}`;
+    const form = parseForm(await (await browser.fetch(verifyUrl(harness, flowId))).text())!;
+    const connect = () =>
+      browser.fetch(new URL(form.action, harness.webUrl).toString(), {
+        method: "POST",
+        headers: { origin: new URL(harness.webUrl).origin },
+        body: new URLSearchParams(form.fields),
+      });
+
+    harness.arcade.failConfirm = { status: 503, body: "try later" };
+    const refused = await connect();
+    expect(refused.status).toBe(502);
+    expect(await refused.text()).toContain('href="/"');
+    harness.arcade.failConfirm = null;
+    expect((await connect()).status).toBe(200);
+    expect(harness.arcade.nextUriHits).toEqual([flowId]);
+  });
+
   test("a next_uri that ends the chain lands on the same page, not on a blank 200", async () => {
     harness.arcade.nextUriAnswer = "terminal";
     const browser = new Browser();
     await signInAs(browser, harness, "riley", { stopAt: "/api/arcade/start" });
 
     const flowId = `flow-${crypto.randomUUID()}`;
-    const verified = await browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`);
+    const verified = await confirmFlow(browser, harness, flowId);
 
     expect(verified.status).toBe(200);
     const html = await verified.text();
@@ -241,7 +288,7 @@ describe("the verifier says what next_uri answered", () => {
 
     const flowId = `flow-${crypto.randomUUID()}`;
     const { lines } = await captureInfo(() =>
-      browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`),
+      confirmFlow(browser, harness, flowId),
     );
 
     const line = lines.find((each) => each.includes("[verifier] hop2 finalized"));
@@ -267,7 +314,7 @@ describe("the verifier says what next_uri answered", () => {
 
     const flowId = `flow-${crypto.randomUUID()}`;
     const { lines } = await captureInfo(() =>
-      browser.fetch(`${harness.webUrl}/api/arcade/verify?flow_id=${flowId}`),
+      confirmFlow(browser, harness, flowId),
     );
 
     const line = lines.find((each) => each.includes("[verifier] hop2 finalized"));

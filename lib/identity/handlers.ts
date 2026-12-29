@@ -15,7 +15,8 @@
  *   GET  /api/auth/callback   the IdP's return leg; the session is made ┘ who you are
  *   GET  /api/arcade/start    begin the gateway authorization         ─┐ hop 1:
  *   GET  /api/arcade/callback the gateway's return leg; the token      ┘ the bearer
- *   GET  /api/arcade/verify   Arcade's custom user verifier            ← hop 2
+ *   GET  /api/arcade/verify   Arcade's custom user verifier: asks       ─┐ hop 2
+ *   POST /api/arcade/verify   the person said yes; confirms the flow    ┘
  *   POST /api/auth/signout    forget this browser's persona
  */
 /**
@@ -34,7 +35,7 @@
  */
 import { gatewayProblems, readIdentitySurface, signinProblems, verifierProblems,
   type IdentitySurface } from "../config.ts";
-import { clearLeg, clearSession, GATEWAY_COOKIE, PENDING_FLOW_COOKIE, readLeg, readSession,
+import { clearLeg, clearSession, GATEWAY_COOKIE, LEG_MAX_AGE, PENDING_FLOW_COOKIE, readLeg, readSession,
   SIGNIN_COOKIE, withGatewayToken, writeLeg, writeSession, type GatewayLeg, type PendingFlow,
   type Session, type SigninLeg } from "./session.ts";
 import { escapeHtml, notConfigured, page, redirect, verbatim } from "./pages.ts";
@@ -54,11 +55,10 @@ export const SIGNOUT_PATH = "/api/auth/signout";
 /**
  * Query parameters this service refuses to see on the verifier route.
  *
- * Arcade sends a verifier **exactly one** parameter — `flow_id` — measured on
- * #75 by recording the whole query string rather than reading the field we
- * expected. So a request carrying an identity hint did not come from Arcade,
- * and the only reason to send one is to have the verifier confirm a flow as
- * somebody other than the person holding the browser.
+ * Arcade sends a verifier `flow_id` and `flow_nonce`, and no identity. So a
+ * request carrying an identity hint did not come from Arcade, and the only
+ * reason to send one is to have the verifier confirm a flow as somebody other
+ * than the person holding the browser.
  *
  * Ignoring them would be correct — nothing here reads them — but silence is the
  * failure mode this project keeps out of its controls. A refusal is testable
@@ -67,10 +67,26 @@ export const SIGNOUT_PATH = "/api/auth/signout";
  */
 export const IDENTITY_PARAMS = ["user_id", "email", "sub", "login_hint"] as const;
 
-/** A same-origin path, or the default. Never an absolute URL, and never `//host`. */
+/** Only used to resolve a path; never appears in a result. */
+const PLACEHOLDER_ORIGIN = "http://localhost";
+
+/**
+ * A same-origin path, or the default. Never an absolute URL, and never `//host`.
+ *
+ * Parsed the way a browser parses it, because a prefix check is not enough:
+ * browsers read `/\evil.com` as `//evil.com`, and drop tabs and newlines.
+ */
 export function safeNext(value: string | null, fallback: string): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return fallback;
-  return value;
+  if (!value?.startsWith("/")) return fallback;
+  let url: URL;
+  try {
+    url = new URL(value, PLACEHOLDER_ORIGIN);
+  } catch {
+    return fallback;
+  }
+  // Normalizing can itself produce a `//host` path, e.g. from `/.//evil.com`.
+  if (url.origin !== PLACEHOLDER_ORIGIN || url.pathname.startsWith("//")) return fallback;
+  return `${url.pathname}${url.search}${url.hash}`;
 }
 
 /**
@@ -206,8 +222,8 @@ function userinfoFailurePage(userinfo: {
 /**
  * `GET /api/auth/callback?code&state`
  *
- * Establishes the session, then does one of three things: completes a parked
- * Arcade verification, reports that a parked one expired, or carries on to
+ * Establishes the session, then does one of three things: returns to a parked
+ * Arcade verification to ask about it, reports that a parked one expired, or carries on to
  * hop 1.
  */
 export async function signinCallback(request: Request, config: IdentitySurface = readIdentitySurface()): Promise<Response> {
@@ -286,13 +302,21 @@ export async function signinCallback(request: Request, config: IdentitySurface =
   };
   await writeSession(headers, request, session, config);
 
-  // A sign-in that an Arcade verification parked: finish that, not the
-  // ordinary landing. The flow cookie is this browser's, sealed, and holds
-  // nothing but the id Arcade sent.
+  // A sign-in that an Arcade verification parked: go back to that, not the
+  // ordinary landing. Signing in is not consent to link an account, so this
+  // returns to the page that asks rather than confirming anything here. The
+  // flow cookie is this browser's, sealed, and holds only what Arcade sent.
+  //
+  // Only a sign-in the verifier started, and only for ten minutes. Otherwise a
+  // link somebody opened and walked away from would put its question in the
+  // middle of their next ordinary sign-in, where it looks like part of it.
   const pending = await readLeg<PendingFlow>(request, PENDING_FLOW_COOKIE, config);
-  if (pending?.flow_id) {
-    clearLeg(headers, PENDING_FLOW_COOKIE, config);
-    return completeVerification(pending.flow_id, session.email, config, headers);
+  clearLeg(headers, PENDING_FLOW_COOKIE, config);
+  const fresh = pending !== null && Date.now() - pending.parked_at <= LEG_MAX_AGE * 1000;
+  if (leg.next === VERIFY_PATH && fresh && pending.flow_id) {
+    // `?? ""` for a cookie sealed before the nonce was parked with the id.
+    const query = new URLSearchParams({ flow_id: pending.flow_id, flow_nonce: pending.flow_nonce ?? "" });
+    return redirect(`${VERIFY_PATH}?${query}`, headers);
   }
   if (leg.next === VERIFY_PATH) {
     // The sign-in was started *by* the verifier and the parked flow is gone —
@@ -300,13 +324,12 @@ export async function signinCallback(request: Request, config: IdentitySurface =
     // authorization is still half-open and the tool will ask again; what must
     // not happen is this browser landing on a cheerful home page as though the
     // authorization had completed.
-    clearLeg(headers, PENDING_FLOW_COOKIE, config);
     return page(
       "That authorization request expired",
       `<p>You are signed in as <code>${escapeHtml(session.email)}</code>, but the tool authorization ` +
         "that sent you here was parked more than ten minutes ago and is no longer held on this browser.</p>" +
         "<p>Ask the agent for the same tool again — Arcade will start a fresh authorization, and this " +
-        "time you are already signed in, so it will complete without another password.</p>",
+        "time you are already signed in, so it will not need another password.</p>",
       410,
       headers,
     );
@@ -620,34 +643,90 @@ export async function refreshedGatewayToken(
 // ---------------------------------------------------------------------------
 
 /**
- * `GET /api/arcade/verify?flow_id=…`
+ * `GET /api/arcade/verify?flow_id=…&flow_nonce=…`
+ *
+ * Asks, and confirms nothing. Anyone can send somebody a link to this route, so
+ * opening it must not link an account: the person has to press the button, which
+ * is the POST below.
+ */
+export async function verify(request: Request, config: IdentitySurface = readIdentitySurface()): Promise<Response> {
+  return withFlow(new URL(request.url).searchParams, request, config, async (flow, session) =>
+    confirmationPage(flow, session.email),
+  );
+}
+
+/**
+ * `POST /api/arcade/verify` — the confirmation page's form, and the only thing
+ * that confirms a flow.
+ *
+ * Same-origin only, by the `Origin` header browsers put on every POST. It is
+ * compared with the configured public origin and not `request.url`, whose host
+ * is the app's own behind the tunnel. A missing one is refused too.
+ */
+export async function confirmVerification(
+  request: Request,
+  config: IdentitySurface = readIdentitySurface(),
+): Promise<Response> {
+  const problems = verifierProblems(config);
+  if (problems.length > 0) return notConfigured("The custom verifier", problems);
+
+  if (request.headers.get("origin") !== new URL(config.identity.publicUrl).origin) {
+    return page(
+      "This confirmation did not come from this app",
+      "<p>Nothing was authorized. Ask the agent for the same tool again, and confirm on the page this app shows you.</p>",
+      403,
+    );
+  }
+
+  const fields = new URLSearchParams(await request.text());
+  return withFlow(fields, request, config, async (flow, session) => {
+    // Another tab can sign in as somebody else while the page is open. The yes
+    // was to linking the person it named, so ask again rather than link this one.
+    // Only ever compared: the identity confirmed is still the session's.
+    if (fields.get(ASKED_AS_FIELD) !== session.email) return confirmationPage(flow, session.email, 409);
+    return completeOnce(flow, session.email, config);
+  });
+}
+
+/** The flow as Arcade described it. `nonce` is empty when it sent none. */
+interface Flow {
+  id: string;
+  nonce: string;
+}
+
+/**
+ * What both verifier routes check before they do their one thing.
  *
  * The identity comes from this browser's sealed session and from nowhere else.
  * There is no branch in this function that reads a persona from the request,
  * and a request that carries one is refused rather than quietly served.
  */
-export async function verify(request: Request, config: IdentitySurface = readIdentitySurface()): Promise<Response> {
-  const url = new URL(request.url);
-
-  const smuggled = IDENTITY_PARAMS.filter((name) => url.searchParams.has(name));
+async function withFlow(
+  params: URLSearchParams,
+  request: Request,
+  config: IdentitySurface,
+  proceed: (flow: Flow, session: Session) => Promise<Response>,
+): Promise<Response> {
+  const smuggled = IDENTITY_PARAMS.filter((name) => params.has(name));
   if (smuggled.length > 0) {
     return page(
       "This route does not take an identity",
       `<p>The request carried ${escapeHtml(smuggled.join(", "))}. Arcade calls this route with ` +
-        "<code>flow_id</code> and nothing else, and the person a flow is confirmed as is read from " +
+        "<code>flow_id</code> and <code>flow_nonce</code>, and the person a flow is confirmed as is read from " +
         "this browser's signed-in session — never from the request.</p>",
       400,
     );
   }
 
-  const flowId = url.searchParams.get("flow_id");
+  const flowId = params.get("flow_id");
   if (!flowId) {
     return page(
       "No flow_id",
-      "<p>Arcade calls this route as <code>/api/arcade/verify?flow_id=…</code>.</p>",
+      "<p>Arcade calls this route as <code>/api/arcade/verify?flow_id=…&amp;flow_nonce=…</code>.</p>",
       400,
     );
   }
+  const flow: Flow = { id: flowId, nonce: params.get("flow_nonce") ?? "" };
 
   const problems = verifierProblems(config);
   if (problems.length > 0) return notConfigured("The custom verifier", problems);
@@ -655,28 +734,80 @@ export async function verify(request: Request, config: IdentitySurface = readIde
   const session = await readSession(request, config);
   if (!session) {
     // The human's case, and expected on every fresh Chrome profile. Park the
-    // flow — sealed, so the id is not readable or forgeable in the browser —
-    // and send them to sign in. `next` is the verify path so the callback can
+    // flow — sealed, so it is not readable or forgeable in the browser — and
+    // send them to sign in. `next` is the verify path so the callback can
     // tell a sign-in that owes an authorization from one that does not.
     const headers = new Headers();
-    await writeLeg(headers, PENDING_FLOW_COOKIE, { flow_id: flowId, parked_at: Date.now() } satisfies PendingFlow, config);
+    await writeLeg(
+      headers,
+      PENDING_FLOW_COOKIE,
+      { flow_id: flow.id, flow_nonce: flow.nonce, parked_at: Date.now() } satisfies PendingFlow,
+      config,
+    );
     return redirect(`${SIGNIN_PATH}?next=${encodeURIComponent(VERIFY_PATH)}`, headers);
   }
 
-  return completeVerification(flowId, session.email, config, new Headers());
+  return proceed(flow, session);
+}
+
+/** The form field holding who the confirmation page named. */
+const ASKED_AS_FIELD = "asked_as";
+
+/** The question. Names the persona, because that is who the account is linked to. */
+function confirmationPage(flow: Flow, email: string, status = 200): Response {
+  const hidden = (name: string, value: string) =>
+    `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  return page(
+    "Connect this account?",
+    `<p>You are signed in as <code>${escapeHtml(email)}</code>. The account you just approved access to ` +
+      "will be connected to this user.</p>" +
+      "<p>Only continue if you started this yourself. If someone sent you this link, cancel.</p>" +
+      `<form method="post" action="${VERIFY_PATH}">` +
+      hidden("flow_id", flow.id) +
+      hidden("flow_nonce", flow.nonce) +
+      hidden(ASKED_AS_FIELD, email) +
+      `<button type="submit" style="font:inherit;padding:0.4rem 1rem">Connect</button> ` +
+      `<a href="${CHAT_PAGE}" style="margin-left:1rem">Cancel</a></form>`,
+    status,
+  );
+}
+
+/** Flows being confirmed or already confirmed by this process, and their answer. */
+const completions = new Map<string, Promise<Response>>();
+
+/**
+ * One confirmation per flow, however many times Connect is pressed.
+ *
+ * A double click, or Back and Connect again, would otherwise fetch `next_uri` a
+ * second time, which can revoke the grant the first one made (#100). A repeat
+ * gets the first answer. Only a success is remembered, so a refusal can be
+ * retried. The key includes the person, so nobody is shown another's answer.
+ */
+async function completeOnce(flow: Flow, email: string, config: IdentitySurface): Promise<Response> {
+  const key = JSON.stringify([flow.id, flow.nonce, email]);
+  let completion = completions.get(key);
+  if (!completion) {
+    completion = completeVerification(flow, email, config, new Headers());
+    completions.set(key, completion);
+    const forget = () => completions.delete(key);
+    completion.then((answer) => {
+      if (answer.ok) setTimeout(forget, LEG_MAX_AGE * 1000).unref();
+      else forget();
+    }, forget);
+  }
+  return (await completion).clone();
 }
 
 /**
  * The two server-side calls, in the one order that finalises a grant, and then
  * the one place the browser may be sent afterwards.
  *
- * Shared by the with-session path and the signed-in-just-now path, so the
- * parked flow completes through exactly the same code as an ordinary one —
- * which is why #100's double exchange had to be fixed in exactly one function
- * to be fixed on both routes.
+ * Reached only from the confirmation POST, whether the person was already signed
+ * in or had to sign in first, so a parked flow completes through exactly the
+ * same code as an ordinary one.
  */
-export async function completeVerification(
-  flowId: string,
+async function completeVerification(
+  flow: Flow,
   email: string,
   config: IdentitySurface,
   headers: Headers,
@@ -684,7 +815,8 @@ export async function completeVerification(
   const confirmed = await confirmUser({
     cloudUrl: config.identity.cloudUrl,
     apiKey: config.arcadeApiKey,
-    flowId,
+    flowId: flow.id,
+    flowNonce: flow.nonce,
     email,
   });
   if (!confirmed.ok) {
@@ -692,7 +824,8 @@ export async function completeVerification(
       "Arcade would not confirm this authorization",
       `<p>Confirming the flow as <code>${escapeHtml(email)}</code> answered ` +
         `<code>${confirmed.status}</code>.</p>${verbatim(confirmed.body)}` +
-        "<p>Nothing was authorized. The tool will ask again.</p>",
+        "<p>Nothing was authorized. The tool will ask again.</p>" +
+        `<p><a href="${CHAT_PAGE}">Back to the chat</a>.</p>`,
       502,
       headers,
     );
@@ -721,7 +854,7 @@ export async function completeVerification(
   // leg, and here is where it ended" said nothing at all. Neither value is a
   // credential; `loggable` keeps it that way by printing parameter names only.
   console.info(
-    `[verifier] hop2 finalized flow_ref=${flowReference(flowId)} ` +
+    `[verifier] hop2 finalized flow_ref=${flowReference(flow.id)} ` +
       `persona_ref=${identityReference(email)} next_uri answered ${followed.status}, ` +
       `location ${loggable(followed.location)}`,
   );
@@ -757,8 +890,8 @@ export async function completeVerification(
  * grant to the wrong one is the failure mode hop 2 exists to prevent.
  *
  * The link is `CHAT_PAGE`, a constant, and not a return path read off this
- * request: Arcade calls this route with `flow_id` and nothing else (measured,
- * #75), so anything on the query string claiming to be a return target did not
+ * request: Arcade sends `flow_id` and `flow_nonce` and no return target,
+ * so anything on the query string claiming to be a return target did not
  * come from Arcade. The demo has one chat page, which is what makes a constant
  * the whole answer rather than a simplification.
  */

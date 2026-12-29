@@ -68,21 +68,29 @@ export function confirmUserUrl(cloudUrl: string): string {
  * Tell Arcade who this flow belongs to.
  *
  * `user_id` is the session's email, lowercase, and it comes from the sealed
- * cookie — never from the request. Arcade sends a verifier **exactly one**
- * parameter, `flow_id` (measured: no user hint, no provider, no return URL), so
- * there is nothing on the query string that could be identity even if this
- * route were willing to read it.
+ * cookie — never from the request. Arcade sends a verifier `flow_id` and
+ * `flow_nonce` and nothing that could be identity.
+ *
+ * `flow_nonce` reaches only the browser that approved access at the provider,
+ * so it is what ties the approval to the person confirming it. It is **always**
+ * sent, as an empty string when the request had none: Arcade refuses an empty
+ * value but skips the check when the field is absent.
  */
 export async function confirmUser(options: {
   cloudUrl: string;
   apiKey: string;
   flowId: string;
+  flowNonce: string;
   email: string;
 }): Promise<ConfirmResult> {
   const response = await fetch(confirmUserUrl(options.cloudUrl), {
     method: "POST",
     headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ flow_id: options.flowId, user_id: options.email.toLowerCase() }),
+    body: JSON.stringify({
+      flow_id: options.flowId,
+      flow_nonce: options.flowNonce,
+      user_id: options.email.toLowerCase(),
+    }),
   });
   const body = await response.text();
   if (!response.ok) return { ok: false, status: response.status, body };

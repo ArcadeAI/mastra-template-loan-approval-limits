@@ -9,10 +9,14 @@
  * the configuration, and the failure would be a service that reads every
  * identity variable as `undefined` at runtime and nowhere else.
  */
-import { verify } from "../../../../lib/identity/handlers.ts";
+import { confirmVerification, verify } from "../../../../lib/identity/handlers.ts";
 
 export const dynamic = "force-dynamic";
 
 export function GET(request: Request) {
   return verify(request);
+}
+
+export function POST(request: Request) {
+  return confirmVerification(request);
 }
