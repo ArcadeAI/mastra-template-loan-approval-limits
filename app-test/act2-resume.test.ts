@@ -53,6 +53,7 @@ import { anthropicModel } from "../lib/agent/agent.ts";
 import { approvalStatus } from "../lib/agent/approval-status.ts";
 import { chat, CHAT_PATH } from "../lib/agent/handlers.ts";
 import { decodeEvents, replyText, type ChatEvent } from "../lib/agent/events.ts";
+import { resumeMessage } from "../lib/agent/resume.ts";
 import { liveModelKey, promptText, scriptedModel, type Turn } from "./model.ts";
 import { writeSession, type Session } from "../lib/identity/session.ts";
 
@@ -803,6 +804,35 @@ describe("a resume asserts nothing the store does not say", () => {
     expect(fault?.message).toContain(DANA);
     expect(fault?.message).toContain("michael@bank.example");
     expect(of(result.events, "resumed")).toHaveLength(0);
+  });
+
+  test("the message names whoever decided, not whoever it was routed to", async () => {
+    const decidedBy = async (decided_by: string) => {
+      const created = await store("POST", "/api/approvals", {
+        requester_id: DANA,
+        action: "approve_loan",
+        resource_id: "LN-2292",
+        amount: 15_500,
+        justification: "Within authority; recorded for the audit trail.",
+        approver_id: RILEY,
+        candidate_approver_ids: [RILEY, "michael@bank.example"],
+        required_clearance: 15_500,
+      });
+      const { request } = (await created.json()) as { request: ApprovalRecord };
+      const decided = await store("POST", `/api/approvals/${request.id}/decision`, {
+        decision: "approved",
+        note: null,
+        decided_by,
+      });
+      return resumeMessage(((await decided.json()) as { request: ApprovalRecord }).request);
+    };
+
+    expect(await decidedBy(RILEY)).toContain(`was approved by Charlie (${RILEY}) at `);
+    // The same person, whatever casing the address arrived in.
+    expect(await decidedBy("Charlie@Bank.example")).toContain("was approved by Charlie (Charlie@Bank.example) at ");
+    const other = await decidedBy("michael@bank.example");
+    expect(other).toContain("was approved by michael@bank.example at ");
+    expect(other).not.toContain("Charlie");
   });
 
   test("a request id that names nothing is a fault", async () => {

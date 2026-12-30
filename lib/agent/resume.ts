@@ -159,9 +159,10 @@ function endsWithMessages(messages: readonly TurnMessage[], suffix: readonly Tur
  */
 export function resumeMessage(record: ApprovalRecord): string {
   const who = record.decided_by ?? record.approver_id;
-  const name = record.approver_display_name && record.approver_display_name !== who
-    ? `${record.approver_display_name} (${who})`
-    : who;
+  // The record's display name is the routed approver's, and anybody with the
+  // clearance may decide: anyone else is named by address alone.
+  const display = sameSubject(who, record.approver_id) ? record.approver_display_name : "";
+  const name = display && display !== who ? `${display} (${who})` : who;
   const when = record.decided_at ?? "an unrecorded time";
   const note = record.note?.trim();
 
