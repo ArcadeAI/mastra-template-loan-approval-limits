@@ -203,14 +203,18 @@ export function grantsFor(
 }
 
 /**
- * Write back a grant `consumeGrant` has spent. Single use is enforced by the
- * row, not by the returned value, so this is the step that makes it true.
+ * Write back a grant `consumeGrant` has spent, if the row still holds the uses
+ * `held` was read with. `false` means another process on this database spent it
+ * first, and the call it was to cover must be denied. Single use is enforced by
+ * the row, not by the returned value, so this is the step that makes it true.
  */
-export function persistConsumption(db: Database, grant: Grant): void {
-  db.prepare("UPDATE grants SET uses_remaining = $uses WHERE id = $id").run({
-    $id: grant.id,
-    $uses: grant.uses_remaining,
-  });
+export function persistConsumption(db: Database, held: Grant, spent: Grant): boolean {
+  // `IS`, because an unlimited grant holds NULL.
+  return (
+    db
+      .prepare("UPDATE grants SET uses_remaining = $after WHERE id = $id AND uses_remaining IS $before")
+      .run({ $id: held.id, $before: held.uses_remaining, $after: spent.uses_remaining }).changes === 1
+  );
 }
 
 export function allGrants(db: Database): StoredGrant[] {

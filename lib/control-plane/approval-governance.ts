@@ -77,7 +77,8 @@ export interface PreStore {
   approval(requestId: string): StoredApproval | null;
   grantsFor(subjectId: string, tool: ToolRef): StoredGrant[];
   issueGrant(grant: Grant, authorizes: AuthorizedDecision): InsertOutcome;
-  consume(grant: Grant): void;
+  /** `false` when another call spent `held` first. */
+  consume(held: Grant, spent: Grant): boolean;
 }
 
 /** What `handlePre` needs beyond the policy to govern the approval flow. */
@@ -95,7 +96,7 @@ export function createPreStore(db: Database): PreStore {
     approval: (requestId) => readApproval(db, requestId),
     grantsFor: (subjectId, tool) => readGrantsFor(db, subjectId, tool),
     issueGrant: (grant, authorizes) => insertGrant(db, grant, authorizes),
-    consume: (grant) => persistConsumption(db, grant),
+    consume: (held, spent) => persistConsumption(db, held, spent),
   };
 }
 
