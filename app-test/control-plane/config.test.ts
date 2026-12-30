@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { readConfig } from "../../lib/control-plane/config.ts";
+import { readConfig, usingDevSecret, usingDevStoreToken } from "../../lib/control-plane/config.ts";
+import { bootControlPlane } from "../../lib/control-plane/index.ts";
 import { counts, loadSeed, openGovernance } from "../../lib/control-plane/policy-store.ts";
 
 /**
@@ -41,5 +42,57 @@ describe("no persona email configuration (#33)", () => {
       "charlie@bank.example",
       "michael@bank.example",
     ]);
+  });
+});
+
+/** The development bearers are published in this repository, so only localhost may run on them. */
+describe("the development bearers are for localhost only", () => {
+  const PUBLIC = "my-app.ngrok.app";
+  const HOOK = { ARCADE_HOOK_SIGNING_SECRET: "a-private-hook-secret" };
+  const STORE = { APPROVALS_STORE_TOKEN: "a-private-store-token" };
+
+  test.each([undefined, "", "localhost", "localhost:3000", "127.0.0.1:3000", "[::1]:3000"])(
+    "APP_PUBLIC_HOST=%p runs with nothing else set",
+    (host) => {
+      const config = readConfig({ NODE_ENV: "development", APP_PUBLIC_HOST: host });
+      expect(usingDevSecret(config)).toBe(true);
+      expect(usingDevStoreToken(config)).toBe(true);
+    },
+  );
+
+  test.each([PUBLIC, `${PUBLIC}:8443`, "localhost.example.com", "192.168.1.20:3000"])(
+    "APP_PUBLIC_HOST=%p is refused, naming each blank variable and only those",
+    (host) => {
+      const read = (extra: Record<string, string>) => () =>
+        readConfig({ NODE_ENV: "development", APP_PUBLIC_HOST: host, ...extra });
+      expect(read({})).toThrow(/^ARCADE_HOOK_SIGNING_SECRET and APPROVALS_STORE_TOKEN must be set/);
+      expect(read({ ...STORE, ARCADE_HOOK_SIGNING_SECRET: "  " })).toThrow(/^ARCADE_HOOK_SIGNING_SECRET must be set/);
+      expect(read(HOOK)).toThrow(/^APPROVALS_STORE_TOKEN must be set/);
+      expect(read({ ...HOOK, ...STORE })).not.toThrow();
+    },
+  );
+
+  test("a development value written into .env is refused there too", () => {
+    const { signingSecret, approvalsStoreToken } = readConfig({});
+    expect(() =>
+      readConfig({
+        APP_PUBLIC_HOST: PUBLIC,
+        ARCADE_HOOK_SIGNING_SECRET: signingSecret,
+        APPROVALS_STORE_TOKEN: approvalsStoreToken,
+      }),
+    ).toThrow("ARCADE_HOOK_SIGNING_SECRET and APPROVALS_STORE_TOKEN must be set");
+  });
+
+  test("a localhost boot warns about each bearer it falls back on", () => {
+    const warnings = (env: Record<string, string>) => {
+      const lines: string[] = [];
+      bootControlPlane({
+        env: { GOVERNANCE_DB_PATH: ":memory:", POLICY_POLL_MS: "600000", ...env },
+        log: (line) => lines.push(line),
+      });
+      return lines.filter((line) => line.includes("using the development token")).map((line) => line.split(" ")[0]);
+    };
+    expect(warnings({})).toEqual(["ARCADE_HOOK_SIGNING_SECRET", "APPROVALS_STORE_TOKEN"]);
+    expect(warnings({ ...HOOK, ...STORE })).toEqual([]);
   });
 });

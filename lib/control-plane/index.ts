@@ -42,7 +42,7 @@ import { createEventBus } from "@cg/governance-core";
 
 import { createApprovalNoticeBus } from "./approval-notices.ts";
 import { retentionWarning } from "./audit-log.ts";
-import { usingDevSecret, readConfig, type HooksConfig } from "./config.ts";
+import { usingDevSecret, usingDevStoreToken, readConfig, type HooksConfig } from "./config.ts";
 import { EVENTS_PATH } from "./events.ts";
 import { fixtureDigest } from "./fixture-drift.ts";
 import { createPolicyCache } from "./policy-cache.ts";
@@ -166,6 +166,9 @@ export function bootControlPlane(options: BootOptions = {}): BootedControlPlane 
   if (retention !== null) log(`RETENTION: ${retention}`);
   if (usingDevSecret(config)) {
     log("ARCADE_HOOK_SIGNING_SECRET is unset — using the development token. Not for production.");
+  }
+  if (usingDevStoreToken(config)) {
+    log("APPROVALS_STORE_TOKEN is unset — using the development token. Not for production.");
   }
 
   return { plane, config };

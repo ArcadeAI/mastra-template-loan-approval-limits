@@ -82,6 +82,12 @@ async function waitForHealth(child: Subprocess, stdoutPath: string): Promise<num
   }
 }
 
+/** A public host refuses the development bearers, so these tests bring their own. */
+const BEARERS = {
+  ARCADE_HOOK_SIGNING_SECRET: "public-host-test-hook-secret",
+  APPROVALS_STORE_TOKEN: "public-host-test-store-token",
+};
+
 /** Values a consumer can actually reach, or is free to leave unset. */
 const ACCEPTED = [
   "localhost",
@@ -163,7 +169,7 @@ test("the refusal names the variable, its value, and where the real one comes fr
  */
 test("readConfig refuses a bare service name, and passes a hostname through", () => {
   expect(() => readConfig({ APP_PUBLIC_HOST: "cg-loan-app" })).toThrow(PublicHostError);
-  expect(() => readConfig({ APP_PUBLIC_HOST: "cg-loan-app.example.com" })).not.toThrow();
+  expect(() => readConfig({ APP_PUBLIC_HOST: "cg-loan-app.example.com", ...BEARERS })).not.toThrow();
   expect(() => readConfig({})).not.toThrow();
 });
 
@@ -218,6 +224,7 @@ test.each(["cg-loan-app.example.com", "localhost:8082", "127.0.0.1:1234", "[::1]
         PORT: "0",
         GOVERNANCE_DB_PATH: join(dir, "governance.db"),
         APP_PUBLIC_HOST: host,
+        ...BEARERS,
       },
       stdout: Bun.file(stdoutPath),
       stderr: Bun.file(stderrPath),

@@ -24,7 +24,7 @@ import type { Database } from "bun:sqlite";
 
 import { PreHookResult, type ApprovalRecord } from "@cg/policy-schema";
 
-import { createApprovalControl } from "../../lib/control-plane/approval-governance.ts";
+import { createApprovalControl, type ApprovalControl } from "../../lib/control-plane/approval-governance.ts";
 import { recent } from "../../lib/control-plane/audit-log.ts";
 import type { HooksConfig } from "../../lib/control-plane/config.ts";
 import { handlePre, type HandlerContext } from "../../lib/control-plane/handlers.ts";
@@ -335,6 +335,49 @@ describe("the grant an approval buys", () => {
 
     expect(denied(second)).toContain("exceeds your approval authority");
     expect(lastRowFor("Loan.ApproveLoan")?.reason).toContain("already been used");
+    expect(allGrants(db)[0]?.grant.uses_remaining).toBe(0);
+  });
+
+  test("cannot be spent twice by two processes that both read it unspent", async () => {
+    await approved();
+
+    const retry = (approvals: ApprovalControl) =>
+      handlePre(
+        {
+          execution_id: "tc_race",
+          tool: { name: "ApproveLoan", toolkit: "Loan", version: "1.0.0" },
+          inputs: { loan_id: "LN-2291", amount: 95_000 },
+          context: { authorization: [{}], user_id: DANA },
+        },
+        cache.current(),
+        {
+          now: () => new Date().toISOString(),
+          newId: () => "evt_0000000001",
+          approvals,
+          configuredToolkits: new Set(["Loan", "Approvals"]),
+        },
+      );
+
+    // The other process's whole call lands between this one's read and its write.
+    const control = createApprovalControl(db, { toolkit: "Approvals", grantTtlSeconds: 900 });
+    let other: ReturnType<typeof retry> | undefined;
+    const loser = retry({
+      ...control,
+      store: {
+        ...control.store,
+        grantsFor: (subjectId, tool) => {
+          const held = control.store.grantsFor(subjectId, tool);
+          other = retry(control);
+          return held;
+        },
+      },
+    });
+
+    expect(other?.response.code).toBe("OK");
+    expect(denied(loser.response)).toContain("exceeds your approval authority");
+    expect(loser.events[0]?.decision).toBe("deny");
+    expect(loser.events[0]?.reason).toContain("another call used it first");
+    expect(loser.events[0]?.reason).not.toContain("Consumed grant");
     expect(allGrants(db)[0]?.grant.uses_remaining).toBe(0);
   });
 

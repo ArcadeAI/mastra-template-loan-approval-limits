@@ -342,18 +342,22 @@ function decidePre(
   // under which a use is spent. A call policy would have allowed anyway must
   // not burn the one use an approval bought.
   const withoutGrant = evaluate([]);
-  const decision = selection.grant === null ? withoutGrant : evaluate([selection.grant]);
+  let decision = selection.grant === null ? withoutGrant : evaluate([selection.grant]);
   const decisive =
     selection.grant !== null && decision.effect === "allow" && withoutGrant.effect === "deny";
 
   const notes: string[] = [];
   if (decisive && selection.grant !== null) {
     const spent = consumeGrant(selection.grant);
-    control.store.consume(spent);
-    notes.push(
-      `Consumed grant ${spent.id}, issued against approval request ${spent.request_id} ` +
-        `(${spent.uses_remaining ?? "unlimited"} use(s) left, expires ${spent.expires_at}).`,
-    );
+    if (control.store.consume(selection.grant, spent)) {
+      notes.push(
+        `Consumed grant ${spent.id}, issued against approval request ${spent.request_id} ` +
+          `(${spent.uses_remaining ?? "unlimited"} use(s) left, expires ${spent.expires_at}).`,
+      );
+    } else {
+      decision = withoutGrant;
+      notes.push(`Grant ${spent.id} did not apply: another call used it first.`);
+    }
   }
   for (const rejection of selection.rejected) {
     notes.push(`Grant ${rejection.grant_id} did not apply: ${rejection.message}`);

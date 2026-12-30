@@ -119,6 +119,12 @@ export function publicHost(name: string, value: string | undefined, fallback: st
 
 // --- end shared check -------------------------------------------------------
 
+/** Whether `value` names this machine. Unset does: the app is then on localhost. */
+export function isLocalHost(value: string | undefined): boolean {
+  const host = value?.trim();
+  return !host || isLoopback(splitHostPort(host).hostname);
+}
+
 /**
  * Run `read`, turning an unreachable `*_PUBLIC_HOST` into one line on stderr
  * and sysexits' EX_CONFIG — the environment is wrong, not the invocation. Same

@@ -14,8 +14,8 @@
  *   other port named `http://localhost:3000` as its issuer.
  * - `APP_PUBLIC_HOST` set: the launcher prints that URL and the tunnel command,
  *   and the home page served on another host says where to go instead. With
- *   no `BETTER_AUTH_SECRET`, identity refuses the published development
- *   secret on that host and fails closed, and `/health` says why (#9).
+ *   no secrets, identity and the control plane refuse the published
+ *   development values on that host and fail closed, and `/health` says why (#9).
  */
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -150,7 +150,10 @@ test("with APP_PUBLIC_HOST set, bun run dev prints it and the home page on anoth
   expect(body.identity.status).toBe("failed");
   expect(body.identity.error).toContain("BETTER_AUTH_SECRET is not set");
   expect(body.identity.error).toContain("the development secret is published in this repository");
-  expect(body.policy.status).toBe("ready");
+  expect(body.policy.status).toBe("failed");
+  expect(body.policy.error).toContain("ARCADE_HOOK_SIGNING_SECRET and APPROVALS_STORE_TOKEN must be set");
+  const hook = await fetch(`${app.origin}/hooks/pre`, { method: "POST" });
+  expect(hook.status).toBe(503);
   const token = await fetch(`${app.origin}/oauth2/token`, { method: "POST" });
   expect(token.status).toBe(503);
   expect(await token.text()).toContain("the development secret is published in this repository");

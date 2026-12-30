@@ -82,7 +82,7 @@ import type { Database } from "bun:sqlite";
 import { userInfo } from "node:os";
 import { parseArgs } from "node:util";
 
-import { readConfig } from "../lib/control-plane/config.ts";
+import { readDatabaseConfig } from "../lib/control-plane/config.ts";
 import { loadSeed, openGovernance } from "../lib/control-plane/policy-store.ts";
 import {
   addSubject,
@@ -126,7 +126,7 @@ class Refusal extends Error {}
 /** A command line this script cannot read: exit 2. */
 class UsageError extends Error {}
 
-const config = readConfig();
+const config = readDatabaseConfig();
 const seedOptions = {
   loanToolkit: config.loanToolkit,
   approvalsToolkit: config.approvalsToolkit,
