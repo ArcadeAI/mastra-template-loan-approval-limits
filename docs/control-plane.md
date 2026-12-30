@@ -75,7 +75,8 @@ bun scripts/control-plane.ts             # the module alone on PORT, as the harn
 ```
 
 Both bearers fall back to a development value when unset, so a local run needs no
-configuration. **Under `NODE_ENV=production` there is no fallback**: the control plane refuses to
+configuration. **Under `NODE_ENV=production`, or with `APP_PUBLIC_HOST` set to anything but
+localhost, there is no fallback**: the control plane refuses to
 run without `ARCADE_HOOK_SIGNING_SECRET` *and* `APPROVALS_STORE_TOKEN` — since #4 the app still
 starts, answers every hook 503 and says why on `/health`, because the same process serves
 sign-in and the bank — because a control

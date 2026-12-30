@@ -43,10 +43,10 @@ interface Run {
  * The command, with nothing from this checkout's `.env` files: `--no-env-file`,
  * and an allowlisted environment naming this case's two databases.
  */
-async function users(args: string[], stdin?: string): Promise<Run> {
+async function users(args: string[], stdin?: string, env: Record<string, string> = {}): Promise<Run> {
   const child = spawnChild(["bun", "--no-env-file", "scripts/users.ts", ...args], {
     cwd: ROOT,
-    env: childEnv({ IDP_DB_PATH: idpPath(), GOVERNANCE_DB_PATH: governancePath() }),
+    env: childEnv({ IDP_DB_PATH: idpPath(), GOVERNANCE_DB_PATH: governancePath(), ...env }),
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -502,4 +502,10 @@ describe("users seed-demo", () => {
     expect(run.code).toBe(2);
     expect(run.stderr).toContain("a different email for each person");
   });
+});
+
+test("people can be added before setup-arcade has written the secrets, with the public host already set", async () => {
+  const run = await users(["list"], undefined, { APP_PUBLIC_HOST: "my-app.ngrok.app" });
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
 });

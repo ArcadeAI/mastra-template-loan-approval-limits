@@ -10,11 +10,11 @@
  * boot instead of letting the demo run and enforce nothing.
  */
 
-import { assertPublicHost } from "./public-host.ts";
+import { assertPublicHost, isLocalHost } from "./public-host.ts";
 
 /**
  * The bearer token Arcade presents on every hook call. Refused under
- * NODE_ENV=production — a deployment sets the real one.
+ * NODE_ENV=production and on a public host — a deployment sets the real one.
  */
 const DEV_SECRET = "cg-hooks-dev-secret-not-for-production";
 
@@ -30,8 +30,8 @@ export interface HooksConfig {
    * What `Authorization: Bearer …` must carry on the four `/approvals`
    * endpoints. A *different* secret from `signingSecret` on purpose: Arcade
    * holds one and the deployed approvals toolkit holds the other, and neither
-   * should be able to present the other's credential. Refused under
-   * NODE_ENV=production when unset — without it the store would accept a
+   * should be able to present the other's credential. Refused when unset under
+   * NODE_ENV=production or on a public host — without it the store would accept a
    * record from anyone on the internet, and that record is what a human then
    * acts on.
    */
@@ -126,6 +126,20 @@ export function readScannerSetting(raw: string | undefined): ScannerSetting {
   return setting;
 }
 
+/**
+ * Where `governance.db` is and the toolkit names it is seeded with. All that
+ * `bun run users` needs: it serves nothing, so it needs no bearer.
+ */
+export function readDatabaseConfig(
+  env: Record<string, string | undefined> = process.env,
+): Pick<HooksConfig, "dbPath" | "loanToolkit" | "approvalsToolkit"> {
+  return {
+    dbPath: env.GOVERNANCE_DB_PATH ?? "./governance.db",
+    loanToolkit: env.ARCADE_LOAN_TOOLKIT?.trim() || "Loan",
+    approvalsToolkit: env.ARCADE_APPROVALS_TOOLKIT?.trim() || "Approvals",
+  };
+}
+
 export function readConfig(env: Record<string, string | undefined> = process.env): HooksConfig {
   const secret = env.ARCADE_HOOK_SIGNING_SECRET?.trim();
   if (!secret && env.NODE_ENV === "production") {
@@ -146,19 +160,39 @@ export function readConfig(env: Record<string, string | undefined> = process.env
   // reads its environment, so it is the place to say so.
   assertPublicHost("APP_PUBLIC_HOST", env.APP_PUBLIC_HOST);
 
-  return {
+  const config: HooksConfig = {
+    ...readDatabaseConfig(env),
     port: Number(env.PORT ?? 8081),
-    dbPath: env.GOVERNANCE_DB_PATH ?? "./governance.db",
     signingSecret: secret || DEV_SECRET,
     approvalsStoreToken: storeToken || DEV_STORE_TOKEN,
-    loanToolkit: env.ARCADE_LOAN_TOOLKIT?.trim() || "Loan",
-    approvalsToolkit: env.ARCADE_APPROVALS_TOOLKIT?.trim() || "Approvals",
     deadlineMs: Number(env.HOOK_DEADLINE_MS ?? 2500),
     policyPollMs: Number(env.POLICY_POLL_MS ?? 250),
     grantTtlSeconds: Number(env.GRANT_TTL_SECONDS ?? 900),
     injectionDetection: readScannerSetting(env.INJECTION_DETECTION),
     resetToken: env.RESET_TOKEN?.trim() ?? "",
   };
+
+  refusePublishedBearers(config, env.APP_PUBLIC_HOST?.trim());
+  return config;
+}
+
+/**
+ * The development values are published above, so only localhost may run on
+ * them: the rule `BETTER_AUTH_SECRET` follows (`lib/identity/provider/config.ts`).
+ */
+function refusePublishedBearers(config: HooksConfig, host: string | undefined): void {
+  if (isLocalHost(host)) return;
+  const names = [
+    ...(usingDevSecret(config) ? ["ARCADE_HOOK_SIGNING_SECRET"] : []),
+    ...(usingDevStoreToken(config) ? ["APPROVALS_STORE_TOKEN"] : []),
+  ];
+  if (names.length === 0) return;
+  throw new Error(
+    `${names.join(" and ")} must be set, because APP_PUBLIC_HOST is ${host}, which is not this ` +
+      `machine: the development values are published in this repository, so the control plane will ` +
+      `not accept them there. Run \`bun run setup-arcade ${host}\`, which fills in what is blank, ` +
+      `or set them in .env (openssl rand -hex 32), and restart.`,
+  );
 }
 
 export function usingDevSecret(config: HooksConfig): boolean {
